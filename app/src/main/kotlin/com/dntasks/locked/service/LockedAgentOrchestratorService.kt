@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Foreground orchestrator connecting wake-word voice capture, voiceprint auth,
@@ -144,7 +145,9 @@ class LockedAgentOrchestratorService : Service() {
         pendingConfirmation = deferred
         _pendingPrompt.value = prompt
         return try {
-            deferred.await()
+            withTimeoutOrNull(15_000L) {
+                deferred.await()
+            } ?: ConfirmationResponse.TIMED_OUT
         } finally {
             _pendingPrompt.value = null
             pendingConfirmation = null
@@ -204,6 +207,17 @@ class LockedAgentOrchestratorService : Service() {
             pendingConfirmation?.complete(
                 if (approved) ConfirmationResponse.APPROVED else ConfirmationResponse.DENIED
             )
+        }
+
+        fun submitVoiceConfirmationTranscript(transcript: String): Boolean {
+            val normalized = transcript.trim().lowercase()
+            val decision = when {
+                normalized.contains("confirm") || normalized.contains("approve") || normalized == "yes" -> true
+                normalized.contains("cancel") || normalized.contains("deny") || normalized == "no" -> false
+                else -> return false
+            }
+            submitConfirmation(decision)
+            return true
         }
     }
 }

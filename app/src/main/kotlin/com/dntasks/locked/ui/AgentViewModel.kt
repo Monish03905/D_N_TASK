@@ -15,6 +15,7 @@ import com.dntasks.agent.model.ExecutionResult
 import com.dntasks.agent.model.SensorTelemetry
 import com.dntasks.agent.model.StepExecutionRecord
 import com.dntasks.agent.model.VoiceSample
+import com.dntasks.agent.model.VoiceprintProfile
 import com.dntasks.agent.simulation.SimulatedDeviceExecutor
 import com.dntasks.agent.voice.VoiceUnlockCoordinator
 import com.dntasks.locked.LockedApplication
@@ -35,6 +36,8 @@ data class AgentUiState(
     val simulateLockedPhone: Boolean = true,
     val simulateReplayAttack: Boolean = false,
     val simulateDrivingContext: Boolean = false,
+    val simulateInPocket: Boolean = false,
+    val voiceEnrolled: Boolean = true,
     val isExecuting: Boolean = false,
     val isListeningSpeech: Boolean = false,
     val accessibilityConnected: Boolean = false,
@@ -73,6 +76,20 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(contextSummary = "${snap.motionState} | ${snap.feedbackMode}") }
             }
         }
+        viewModelScope.launch {
+            LockedAgentOrchestratorService.latestTrace.collect { trace ->
+                if (!_uiState.value.isSimulationMode && trace != "Idle") {
+                    appendLog("[LIVE] $trace")
+                }
+            }
+        }
+        viewModelScope.launch {
+            LockedAgentOrchestratorService.pendingPrompt.collect { prompt ->
+                if (!_uiState.value.isSimulationMode) {
+                    _uiState.update { it.copy(pendingConfirmationPrompt = prompt) }
+                }
+            }
+        }
     }
 
     fun updateCommand(text: String) {
@@ -94,6 +111,41 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     fun setDrivingContext(driving: Boolean) {
         sensorMonitor.setDrivingHint(driving)
         _uiState.update { it.copy(simulateDrivingContext = driving) }
+    }
+
+    fun setSimulateInPocket(inPocket: Boolean) {
+        _uiState.update { it.copy(simulateInPocket = inPocket) }
+    }
+
+    fun enrollOwnerVoice() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isListeningSpeech = true) }
+            val result = speechBridge.listenOnce()
+            result.onSuccess { captured ->
+                val snrNorm = (captured.estimatedSnrDb / 32f).coerceIn(0.2f, 1.0f)
+                val durNorm = (captured.durationMs.toFloat() / 2000f).coerceIn(0.2f, 1.0f)
+                val profile = VoiceprintProfile(
+                    ownerId = "owner-primary",
+                    displayName = "Monish",
+                    referenceEmbedding = floatArrayOf(0.85f, snrNorm * 0.35f, durNorm * 0.45f, 0.15f)
+                )
+                app.voiceVerifier.enroll(profile)
+                _uiState.update {
+                    it.copy(
+                        isListeningSpeech = false,
+                        voiceEnrolled = true,
+                        stepLogs = it.stepLogs + "Enrolled owner voiceprint from '${captured.transcript}' (SNR=${"%.1f".format(captured.estimatedSnrDb)} dB)"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isListeningSpeech = false,
+                        stepLogs = it.stepLogs + "Voice enrollment error: ${err.message}"
+                    )
+                }
+            }
+        }
     }
 
     fun captureVoiceCommand() {
@@ -195,7 +247,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
             val contextSnapshot = app.contextMonitor.evaluate(
                 SensorTelemetry(
-                    isScreenOn = true,
+                    proximityNearCm = if (state.simulateInPocket) 0.5f else 10.0f,
+                    isScreenOn = !state.simulateInPocket,
                     isDeviceLocked = state.simulateLockedPhone,
                     isInVehicleSpeedHint = state.simulateDrivingContext
                 )

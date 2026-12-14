@@ -3,14 +3,23 @@ package com.dntasks.agent
 import com.dntasks.agent.context.AdaptiveContextMonitor
 import com.dntasks.agent.executor.AgentExecutionLoop
 import com.dntasks.agent.executor.ConfirmationHandler
+import com.dntasks.agent.executor.DeviceActionExecutor
+import com.dntasks.agent.model.ActionStep
+import com.dntasks.agent.model.ActionType
 import com.dntasks.agent.model.ConfirmationResponse
+import com.dntasks.agent.model.ExecutionPlan
 import com.dntasks.agent.model.SensorTelemetry
+import com.dntasks.agent.model.UiBounds
+import com.dntasks.agent.model.UiNode
+import com.dntasks.agent.model.UiTree
 import com.dntasks.agent.model.VoiceSample
 import com.dntasks.agent.model.VoiceprintProfile
 import com.dntasks.agent.planner.ActionPlanner
 import com.dntasks.agent.simulation.SimulatedDeviceExecutor
+import com.dntasks.agent.simulation.SimulatedUiScenarios
 import com.dntasks.agent.voice.AcousticVoiceprintVerifier
 import com.dntasks.agent.voice.VoiceUnlockCoordinator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -101,5 +110,103 @@ class AgentExecutionLoopTest {
 
         assertTrue(result.success)
         assertEquals("On my way", sim.getLastSentMessage())
+    }
+
+    @Test
+    fun `aborts with CONFIRMATION_TIMED_OUT when user confirmation exceeds timeout`() = runTest {
+        val sim = SimulatedDeviceExecutor(initialLocked = false)
+        val loop = AgentExecutionLoop(
+            deviceExecutor = sim,
+            voiceUnlockCoordinator = VoiceUnlockCoordinator(enrolledVerifier(), sim),
+            stepDelayMs = 0L,
+            confirmationTimeoutMs = 50L
+        )
+        val plan = planner.plan("Uninstall TikTok")
+        val context = monitor.evaluate(SensorTelemetry(isScreenOn = true, isDeviceLocked = false))
+
+        val result = loop.execute(
+            plan = plan,
+            voiceSample = validSample,
+            contextProvider = { context },
+            confirmationHandler = ConfirmationHandler { _, _, _ ->
+                delay(500L)
+                ConfirmationResponse.APPROVED
+            }
+        )
+
+        assertFalse(result.success)
+        assertEquals("CONFIRMATION_TIMED_OUT", result.abortedReason)
+    }
+
+    @Test
+    fun `fails step cleanly when step timeoutMs is exceeded`() = runTest {
+        val slowExecutor = object : DeviceActionExecutor by SimulatedDeviceExecutor(initialLocked = false) {
+            override suspend fun currentUiTree(): UiTree {
+                delay(400L)
+                return SimulatedUiScenarios.homeLauncher()
+            }
+        }
+        val simBridge = SimulatedDeviceExecutor(initialLocked = false)
+        val loop = AgentExecutionLoop(
+            deviceExecutor = slowExecutor,
+            voiceUnlockCoordinator = VoiceUnlockCoordinator(enrolledVerifier(), simBridge),
+            stepDelayMs = 0L
+        )
+        val plan = ExecutionPlan(
+            planId = "timeout-test",
+            rawUtterance = "Tap Play Store",
+            steps = listOf(
+                ActionStep(
+                    id = "step-1",
+                    type = ActionType.CLICK_ELEMENT,
+                    description = "Tap Play Store",
+                    targetQuery = "Play Store",
+                    timeoutMs = 50L
+                )
+            )
+        )
+        val context = monitor.evaluate(SensorTelemetry(isScreenOn = true, isDeviceLocked = false))
+
+        val result = loop.execute(plan, validSample, { context })
+
+        assertFalse(result.success)
+        assertTrue(result.records.single().message.contains("timed out", ignoreCase = true))
+    }
+
+    @Test
+    fun `executes grounding fallback click on unlabeled icon in execution loop`() = runTest {
+        val clickedBounds = mutableListOf<UiBounds>()
+        val unlabeledExecutor = object : DeviceActionExecutor by SimulatedDeviceExecutor(initialLocked = false) {
+            override suspend fun currentUiTree(): UiTree = SimulatedUiScenarios.unlabeledIconScreen()
+            override suspend fun clickCoordinates(bounds: UiBounds): Boolean {
+                clickedBounds += bounds
+                return true
+            }
+        }
+        val simBridge = SimulatedDeviceExecutor(initialLocked = false)
+        val loop = AgentExecutionLoop(
+            deviceExecutor = unlabeledExecutor,
+            voiceUnlockCoordinator = VoiceUnlockCoordinator(enrolledVerifier(), simBridge),
+            stepDelayMs = 0L
+        )
+        val plan = ExecutionPlan(
+            planId = "grounding-test",
+            rawUtterance = "Tap compose",
+            steps = listOf(
+                ActionStep(
+                    id = "step-1",
+                    type = ActionType.CLICK_ELEMENT,
+                    description = "Tap compose",
+                    targetQuery = "compose"
+                )
+            )
+        )
+        val context = monitor.evaluate(SensorTelemetry(isScreenOn = true, isDeviceLocked = false))
+
+        val result = loop.execute(plan, validSample, { context })
+
+        assertTrue(result.success, result.summary)
+        assertTrue(result.records.single().usedVisionGrounding)
+        assertEquals(1, clickedBounds.size)
     }
 }

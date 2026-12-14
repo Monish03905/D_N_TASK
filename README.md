@@ -10,7 +10,7 @@ An autonomous, on-device Android productivity agent that verifies your voiceprin
 [![Team Code](https://img.shields.io/badge/Team_Code-CO390U-38BDF8?style=for-the-badge)](./README.md)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](./agent-core/build.gradle.kts)
 [![Android](https://img.shields.io/badge/Android-API_26--35-3DDC84?style=for-the-badge&logo=android&logoColor=white)](./app/build.gradle.kts)
-[![Core Tests](https://img.shields.io/badge/agent--core_tests-20%2F20_passing-22C55E?style=for-the-badge)](./agent-core/src/test/kotlin/com/dntasks/agent)
+[![Core Tests](https://img.shields.io/badge/agent--core_tests-25%2F25_passing-22C55E?style=for-the-badge)](./agent-core/src/test/kotlin/com/dntasks/agent)
 
 **Team:** Monish’s Team (`CO390U`) • **Team Lead:** Monish Ratan Seelam • **Track:** Productivity AI  
 📄 [Pitch Deck (PPTX)](./D_N_TASKS_iQOO_Builders_Cup.pptx) • 📐 [Architecture Deep Dive](./docs/architecture.md) • 🚀 [Demo & Device Setup Guide](./docs/demo-guide.md)
@@ -144,7 +144,10 @@ D_N_TASK/
 ├── README.md                               # Project overview, visuals, setup & verification guide
 ├── settings.gradle.kts                     # Multi-module Gradle build (:agent-core, :app)
 ├── build.gradle.kts                        # Root plugin declarations
-├── gradle/libs.versions.toml               # Centralized Kotlin / Android / Compose / JUnit catalog
+├── gradlew / gradlew.bat                   # Cross-platform Gradle 8.10.2 wrapper scripts
+├── gradle/
+│   ├── libs.versions.toml                  # Centralized Kotlin / Android / Compose / JUnit catalog
+│   └── wrapper/                            # Gradle wrapper jar & properties
 ├── agent-core/                             # Pure Kotlin JVM agent engine, simulator & tests
 │   └── src/
 │       ├── main/kotlin/com/dntasks/agent/
@@ -188,24 +191,24 @@ D_N_TASK/
 
 ### A. Run Unit Tests & Deterministic Simulation Locally (No Android Device Needed)
 
-> **Note:** Open the project in Android Studio (which provisions the Gradle wrapper automatically) or run with Gradle 8.10.2 + JDK 17/21.
+Uses the included Gradle wrapper (`./gradlew` on macOS/Linux or `.\gradlew.bat` on Windows) with JDK 17 or JDK 21:
 
 ```bash
 # Run all core JVM unit tests
-gradle :agent-core:test
+./gradlew :agent-core:test
 
 # Run the deterministic 3-scenario CLI demo (Play Store install, Driving confirmation gate, Replay block)
-gradle :agent-core:run
+./gradlew :agent-core:run
 ```
 
 **Observed Verification Results (`:agent-core`):**
-- `ActionPlannerTest`: 3 passed, 0 failed
-- `AgentExecutionLoopTest`: 3 passed, 0 failed
+- `ActionPlannerTest`: 5 passed, 0 failed
+- `AgentExecutionLoopTest`: 6 passed, 0 failed
 - `ContextMonitorTest`: 3 passed, 0 failed
 - `NodeMatcherAndGroundingTest`: 5 passed, 0 failed
 - `SafetyGuardrailsTest`: 2 passed, 0 failed
 - `VoiceUnlockCoordinatorTest`: 4 passed, 0 failed
-- **Total:** **20/20 tests passing**, and **3/3 CLI simulation scenarios** verified.
+- **Total:** **25/25 tests passing**, and **3/3 CLI simulation scenarios** verified.
 
 ### B. Build & Run on an Android Device / Emulator
 1. Ensure Android SDK Platform **35** (`ANDROID_HOME`) and an **Android 8.0+ (API 26+)** device or emulator are configured (API 30+ recommended for `AccessibilityService.takeScreenshot` local grounding).

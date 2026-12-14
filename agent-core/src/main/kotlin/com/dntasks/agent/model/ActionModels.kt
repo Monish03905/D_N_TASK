@@ -52,6 +52,7 @@ data class ActionStep(
     val expectedPackage: String? = null,
     val expectedText: String? = null,
     val maxRetries: Int = 2,
+    val timeoutMs: Long = 8_000L,
     val allowScrollRecovery: Boolean = true,
     val riskOverride: RiskLevel? = null,
     val metadata: Map<String, String> = emptyMap()

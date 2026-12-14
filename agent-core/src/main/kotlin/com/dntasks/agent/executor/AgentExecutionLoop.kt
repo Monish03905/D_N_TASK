@@ -17,6 +17,7 @@ import com.dntasks.agent.perception.LocalScreenGrounder
 import com.dntasks.agent.perception.NodeMatcher
 import com.dntasks.agent.planner.SafetyGuardrails
 import com.dntasks.agent.voice.VoiceUnlockCoordinator
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun interface ConfirmationHandler {
     suspend fun confirm(
@@ -45,7 +46,8 @@ class AgentExecutionLoop(
     private val safetyGuardrails: SafetyGuardrails = SafetyGuardrails(),
     private val nodeMatcher: NodeMatcher = NodeMatcher(),
     private val screenGrounder: LocalScreenGrounder = HybridLocalScreenGrounder(),
-    private val stepDelayMs: Long = 150L
+    private val stepDelayMs: Long = 150L,
+    private val confirmationTimeoutMs: Long = 15_000L
 ) {
 
     suspend fun execute(
@@ -81,7 +83,9 @@ class AgentExecutionLoop(
                     safetyDecision.promptMessage ?: "Confirmation required for ${step.description}",
                     context
                 )
-                val approval = confirmationHandler.confirm(step, safetyDecision, context)
+                val approval = withTimeoutOrNull(confirmationTimeoutMs) {
+                    confirmationHandler.confirm(step, safetyDecision, context)
+                } ?: ConfirmationResponse.TIMED_OUT
                 if (approval != ConfirmationResponse.APPROVED) {
                     val deniedRecord = StepExecutionRecord(
                         stepId = step.id,
@@ -106,7 +110,17 @@ class AgentExecutionLoop(
                 }
             }
 
-            val record = runSingleStepWithRecovery(step, voiceSample, context)
+            val record = withTimeoutOrNull(step.timeoutMs) {
+                runSingleStepWithRecovery(step, voiceSample, context)
+            } ?: StepExecutionRecord(
+                stepId = step.id,
+                type = step.type,
+                description = step.description,
+                status = StepStatus.FAILED,
+                attempts = 1,
+                message = "Step timed out after ${step.timeoutMs} ms.",
+                durationMs = step.timeoutMs
+            )
             records += record
             observer?.onStepCompleted(record)
 

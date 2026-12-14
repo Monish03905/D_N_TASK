@@ -57,4 +57,33 @@ class ActionPlannerTest {
         val plan = planner.plan("   ")
         assertTrue(plan.steps.isEmpty())
     }
+
+    @Test
+    fun `decomposes short unlock play store search and install phrasing`() {
+        val plan = planner.plan("Unlock phone, open Play Store, search Notion, and install it")
+
+        assertEquals(
+            listOf(
+                ActionType.UNLOCK_DEVICE,
+                ActionType.OPEN_APP,
+                ActionType.SEARCH_UI,
+                ActionType.CLICK_ELEMENT,
+                ActionType.VERIFY_STATE
+            ),
+            plan.steps.map { it.type }
+        )
+        assertEquals("com.android.vending", plan.steps[1].targetPackage)
+        assertEquals("Notion", plan.steps[2].inputText)
+        assertEquals("Notion", plan.extractedParams["install_target"])
+    }
+
+    @Test
+    fun `flags delete app and email clauses as high risk`() {
+        val deletePlan = planner.plan("Delete WhatsApp")
+        assertEquals(RiskLevel.HIGH, deletePlan.steps.single().riskOverride)
+
+        val emailPlan = planner.plan("Send email to Priya saying Slide deck is ready")
+        assertEquals(RiskLevel.HIGH, emailPlan.steps.last().riskOverride)
+        assertEquals("Priya", emailPlan.extractedParams["recipient"])
+    }
 }

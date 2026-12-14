@@ -10,6 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +54,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LockedAgentScreen(vm: AgentViewModel = viewModel()) {
     val state by vm.uiState.collectAsState()
@@ -129,7 +132,10 @@ fun LockedAgentScreen(vm: AgentViewModel = viewModel()) {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 FilterChip(
                     selected = state.simulateLockedPhone,
                     onClick = { vm.setSimulateLocked(!state.simulateLockedPhone) },
@@ -139,6 +145,11 @@ fun LockedAgentScreen(vm: AgentViewModel = viewModel()) {
                     selected = state.simulateDrivingContext,
                     onClick = { vm.setDrivingContext(!state.simulateDrivingContext) },
                     label = { Text(if (state.simulateDrivingContext) "Driving Mode" else "Stationary") }
+                )
+                FilterChip(
+                    selected = state.simulateInPocket,
+                    onClick = { vm.setSimulateInPocket(!state.simulateInPocket) },
+                    label = { Text(if (state.simulateInPocket) "In Pocket" else "Out of Pocket") }
                 )
                 FilterChip(
                     selected = state.simulateReplayAttack,
@@ -165,12 +176,18 @@ fun LockedAgentScreen(vm: AgentViewModel = viewModel()) {
                 ) {
                     Text(if (state.isListeningSpeech) "Listening..." else "Speak")
                 }
+                OutlinedButton(
+                    onClick = vm::enrollOwnerVoice,
+                    enabled = !state.isListeningSpeech
+                ) {
+                    Text(if (state.voiceEnrolled) "Re-Enroll" else "Enroll Voice")
+                }
                 Button(
                     onClick = vm::executeCommand,
                     enabled = !state.isExecuting,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (state.isExecuting) "Executing..." else "Run Locked Agent")
+                    Text(if (state.isExecuting) "Executing..." else "Run Agent")
                 }
             }
 

@@ -59,7 +59,7 @@ class NaturalLanguageIntentParser(
                 }
 
                 isUninstallClause(lower) -> {
-                    val app = extractAfterKeywords(clause, listOf("uninstall", "delete app", "remove"))
+                    val app = extractAfterKeywords(clause, listOf("uninstall", "delete app", "remove app", "delete", "remove"))
                         .ifBlank { lastSearchedSubject ?: "selected app" }
                     params["uninstall_target"] = app
                     intents += ParsedIntent.UninstallApp(app)
@@ -201,16 +201,18 @@ class NaturalLanguageIntentParser(
         Regex("""\b(pay|transfer|send money|checkout|purchase|buy now)\b""").containsMatchIn(lower)
 
     private fun isUninstallClause(lower: String): Boolean =
-        Regex("""\b(uninstall|delete app|remove app)\b""").containsMatchIn(lower)
+        Regex("""\b(uninstall|delete app|remove app)\b""").containsMatchIn(lower) ||
+            Regex("""^(delete|remove)\s+\w+""").containsMatchIn(lower)
 
     private fun isPermissionClause(lower: String): Boolean =
         Regex("""\b(grant|revoke|allow|disable|enable)\b.*\b(permission|accessibility|location|camera|microphone|admin)\b""")
             .containsMatchIn(lower)
 
     private fun isSendMessageClause(lower: String): Boolean =
-        Regex("""\b(send|reply|text|message)\b.*\b(to|saying)\b""").containsMatchIn(lower) ||
+        Regex("""\b(send|reply|text|message|email)\b.*\b(to|saying)\b""").containsMatchIn(lower) ||
             lower.startsWith("send a message") ||
-            lower.startsWith("send message")
+            lower.startsWith("send message") ||
+            lower.startsWith("send email")
 
     private fun isSearchOnAppClause(lower: String): Boolean =
         Regex("""(?:search(?:\s+for)?|find|look\s+up)\s+.+?\s+(?:on|in)\s+.+""").containsMatchIn(lower)
@@ -232,7 +234,7 @@ class NaturalLanguageIntentParser(
 
     private fun extractMessageClause(clause: String): Pair<String, String>? {
         val pattern = Regex(
-            """(?:send(?:\s+a)?\s+message\s+to|text|message)\s+(.+?)\s+(?:saying|that|:)\s+(.+)""",
+            """(?:send(?:\s+an?)?\s+(?:message|email)\s+to|text|message|email)\s+(.+?)\s+(?:saying|that|:)\s+(.+)""",
             RegexOption.IGNORE_CASE
         )
         val match = pattern.find(clause) ?: return null
