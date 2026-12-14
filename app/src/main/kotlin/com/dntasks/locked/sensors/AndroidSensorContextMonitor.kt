@@ -6,9 +6,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.BatteryManager
 import android.os.PowerManager
 import com.dntasks.agent.context.AdaptiveContextMonitor
 import com.dntasks.agent.model.ContextSnapshot
+import com.dntasks.agent.model.PowerProfile
 import com.dntasks.agent.model.SensorTelemetry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,8 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.sqrt
 
 /**
- * Streams hardware accelerometer, gyroscope, proximity, screen, and keyguard state
- * into [AdaptiveContextMonitor] so the agent adapts feedback mode in real time.
+ * Streams hardware accelerometer, gyroscope, proximity, screen, keyguard, and [BatteryManager]
+ * state into [AdaptiveContextMonitor] so the agent adapts feedback mode and duty cycles polling.
  */
 class AndroidSensorContextMonitor(
     private val appContext: Context,
@@ -27,6 +29,7 @@ class AndroidSensorContextMonitor(
     private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    private val batteryManager = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
 
     @Volatile
     private var linearAccel = 0.1f
@@ -50,9 +53,15 @@ class AndroidSensorContextMonitor(
         val gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         val proximitySensor = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)
 
-        accelSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        proximitySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        val samplingDelay = if (currentSnapshot().powerProfile == PowerProfile.LOW_POWER_DUTY_CYCLE) {
+            SensorManager.SENSOR_DELAY_UI
+        } else {
+            SensorManager.SENSOR_DELAY_NORMAL
+        }
+
+        accelSensor?.let { sm.registerListener(this, it, samplingDelay) }
+        gyroSensor?.let { sm.registerListener(this, it, samplingDelay) }
+        proximitySensor?.let { sm.registerListener(this, it, samplingDelay) }
         refresh()
     }
 
@@ -66,13 +75,22 @@ class AndroidSensorContextMonitor(
     }
 
     fun currentSnapshot(): ContextSnapshot {
+        val batteryPct = batteryManager
+            ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            ?.takeIf { it in 0..100 }
+            ?: 85
+        val isCharging = batteryManager?.isCharging ?: false
+
         val telemetry = SensorTelemetry(
             linearAccelerationMs2 = linearAccel,
             gyroRotationRadSec = gyroMagnitude,
             proximityNearCm = proximityCm,
             isScreenOn = powerManager?.isInteractive ?: true,
             isDeviceLocked = keyguardManager?.isKeyguardLocked ?: false,
-            isInVehicleSpeedHint = drivingOverride
+            isInVehicleSpeedHint = drivingOverride,
+            batteryPercent = batteryPct,
+            isPowerSaveMode = powerManager?.isPowerSaveMode ?: false,
+            isCharging = isCharging
         )
         return monitor.evaluate(telemetry)
     }

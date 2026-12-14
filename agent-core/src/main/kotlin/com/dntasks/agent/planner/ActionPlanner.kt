@@ -3,21 +3,34 @@ package com.dntasks.agent.planner
 import com.dntasks.agent.model.ActionStep
 import com.dntasks.agent.model.ActionType
 import com.dntasks.agent.model.ExecutionPlan
+import com.dntasks.agent.model.FailureRecoveryPolicy
 import com.dntasks.agent.model.RiskLevel
+import com.dntasks.agent.routines.RoutineManager
 import java.util.UUID
 
 /**
- * Converts natural language commands into ordered, verifiable [ActionStep] sequences
- * with state assertions, retry budgets, and explicit risk metadata.
+ * Converts natural language commands (and single-phrase [RoutineManager] macros) into
+ * ordered, verifiable [ActionStep] sequences with state assertions, retry budgets,
+ * failure rollback policies, and explicit risk metadata.
  */
 class ActionPlanner(
-    private val intentParser: NaturalLanguageIntentParser = NaturalLanguageIntentParser()
+    private val intentParser: NaturalLanguageIntentParser = NaturalLanguageIntentParser(),
+    private val routineManager: RoutineManager = RoutineManager()
 ) {
 
     fun plan(utterance: String, planId: String = UUID.randomUUID().toString().take(8)): ExecutionPlan {
-        val parsed = intentParser.parse(utterance)
+        val matchedRoutine = routineManager.matchRoutine(utterance)
+        val effectiveCommand = matchedRoutine?.let { routineManager.expandToCommandString(it) } ?: utterance
+        val parsed = intentParser.parse(effectiveCommand)
+        val params = parsed.extractedParams.toMutableMap()
+        if (matchedRoutine != null) {
+            params["routine_id"] = matchedRoutine.id
+            params["routine_trigger"] = matchedRoutine.triggerPhrase
+        }
+
         val steps = mutableListOf<ActionStep>()
         var index = 1
+        var insideOpenedApp = false
 
         fun nextId() = "step-${index++}"
 
@@ -34,6 +47,7 @@ class ActionPlanner(
                 }
 
                 is ParsedIntent.OpenApp -> {
+                    insideOpenedApp = true
                     steps += ActionStep(
                         id = nextId(),
                         type = ActionType.OPEN_APP,
@@ -41,7 +55,8 @@ class ActionPlanner(
                         targetPackage = intent.packageName,
                         expectedPackage = intent.packageName,
                         maxRetries = 2,
-                        allowScrollRecovery = false
+                        allowScrollRecovery = false,
+                        failureRecoveryPolicy = FailureRecoveryPolicy.NAVIGATE_HOME
                     )
                 }
 
@@ -53,7 +68,8 @@ class ActionPlanner(
                         targetQuery = "Search",
                         inputText = intent.query,
                         expectedText = intent.query,
-                        maxRetries = 2
+                        maxRetries = 2,
+                        failureRecoveryPolicy = if (insideOpenedApp) FailureRecoveryPolicy.NAVIGATE_BACK else FailureRecoveryPolicy.NONE
                     )
                 }
 
@@ -64,7 +80,19 @@ class ActionPlanner(
                         description = "Tap '${intent.targetLabel}'",
                         targetQuery = intent.targetLabel,
                         riskOverride = if (intent.isHighRiskAction) RiskLevel.HIGH else null,
-                        maxRetries = 2
+                        maxRetries = 2,
+                        failureRecoveryPolicy = if (insideOpenedApp) FailureRecoveryPolicy.NAVIGATE_BACK else FailureRecoveryPolicy.NONE
+                    )
+                }
+
+                is ParsedIntent.ClickGridIndex -> {
+                    steps += ActionStep(
+                        id = nextId(),
+                        type = ActionType.CLICK_GRID_INDEX,
+                        description = "Tap grid badge #${intent.gridIndex}",
+                        targetGridIndex = intent.gridIndex,
+                        maxRetries = 1,
+                        allowScrollRecovery = false
                     )
                 }
 
@@ -82,6 +110,7 @@ class ActionPlanner(
                 is ParsedIntent.SendMessage -> {
                     if (!intent.appName.isNullOrBlank() && steps.none { it.type == ActionType.OPEN_APP }) {
                         val pkg = intentParser.resolvePackage(intent.appName)
+                        insideOpenedApp = true
                         steps += ActionStep(
                             id = nextId(),
                             type = ActionType.OPEN_APP,
@@ -181,10 +210,54 @@ class ActionPlanner(
                 }
 
                 is ParsedIntent.NavigateHome -> {
+                    insideOpenedApp = false
                     steps += ActionStep(
                         id = nextId(),
                         type = ActionType.NAVIGATE_HOME,
                         description = "Navigate to Home screen",
+                        allowScrollRecovery = false
+                    )
+                }
+
+                is ParsedIntent.SummarizeScreen -> {
+                    steps += ActionStep(
+                        id = nextId(),
+                        type = ActionType.SUMMARIZE_SCREEN,
+                        description = "Summarize active screen for audio readout",
+                        maxRetries = 1,
+                        allowScrollRecovery = false
+                    )
+                }
+
+                is ParsedIntent.ReadNotifications -> {
+                    steps += ActionStep(
+                        id = nextId(),
+                        type = ActionType.READ_NOTIFICATIONS,
+                        description = "Read unread notifications aloud",
+                        maxRetries = 1,
+                        allowScrollRecovery = false
+                    )
+                }
+
+                is ParsedIntent.ReplyNotification -> {
+                    steps += ActionStep(
+                        id = nextId(),
+                        type = ActionType.REPLY_NOTIFICATION,
+                        description = "Reply to latest notification with '${intent.replyText}'",
+                        inputText = intent.replyText,
+                        riskOverride = RiskLevel.HIGH,
+                        metadata = mapOf("category" to "send message"),
+                        maxRetries = 1,
+                        allowScrollRecovery = false
+                    )
+                }
+
+                is ParsedIntent.TriggerEmergencySos -> {
+                    steps += ActionStep(
+                        id = nextId(),
+                        type = ActionType.TRIGGER_EMERGENCY_SOS,
+                        description = "Trigger offline Emergency SOS speakerphone call and location SMS",
+                        maxRetries = 1,
                         allowScrollRecovery = false
                     )
                 }
@@ -204,9 +277,9 @@ class ActionPlanner(
 
         return ExecutionPlan(
             planId = planId,
-            rawUtterance = parsed.normalizedUtterance,
+            rawUtterance = utterance.trim(),
             steps = steps,
-            extractedParams = parsed.extractedParams
+            extractedParams = params
         )
     }
 }

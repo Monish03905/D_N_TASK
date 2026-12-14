@@ -1,10 +1,13 @@
 package com.dntasks.agent.planner
 
+import com.dntasks.agent.emergency.EmergencyHandler
+
 sealed interface ParsedIntent {
     data object UnlockDevice : ParsedIntent
     data class OpenApp(val appName: String, val packageName: String) : ParsedIntent
     data class SearchUi(val query: String) : ParsedIntent
     data class ClickElement(val targetLabel: String, val isHighRiskAction: Boolean = false) : ParsedIntent
+    data class ClickGridIndex(val gridIndex: Int) : ParsedIntent
     data class InputText(val text: String, val fieldHint: String? = null) : ParsedIntent
     data class SendMessage(val recipient: String, val messageBody: String, val appName: String? = null) : ParsedIntent
     data class UninstallApp(val appName: String) : ParsedIntent
@@ -14,6 +17,10 @@ sealed interface ParsedIntent {
     data object ScrollBackward : ParsedIntent
     data object NavigateBack : ParsedIntent
     data object NavigateHome : ParsedIntent
+    data object SummarizeScreen : ParsedIntent
+    data object ReadNotifications : ParsedIntent
+    data class ReplyNotification(val replyText: String) : ParsedIntent
+    data object TriggerEmergencySos : ParsedIntent
     data class VerifyTextVisible(val expectedText: String) : ParsedIntent
 }
 
@@ -49,6 +56,27 @@ class NaturalLanguageIntentParser(
             val lower = clause.lowercase()
 
             when {
+                isEmergencyClause(lower) -> {
+                    params["emergency_sos"] = "true"
+                    intents += ParsedIntent.TriggerEmergencySos
+                }
+
+                isSummarizeScreenClause(lower) -> {
+                    intents += ParsedIntent.SummarizeScreen
+                }
+
+                isReadNotificationsClause(lower) -> {
+                    intents += ParsedIntent.ReadNotifications
+                }
+
+                isReplyNotificationClause(lower) -> {
+                    val replyText = extractNotificationReply(clause)
+                    if (replyText.isNotBlank()) {
+                        params["notification_reply"] = replyText
+                        intents += ParsedIntent.ReplyNotification(replyText)
+                    }
+                }
+
                 isUnlockClause(lower) -> {
                     intents += ParsedIntent.UnlockDevice
                 }
@@ -109,7 +137,6 @@ class NaturalLanguageIntentParser(
                         explicitTarget
                     }
                     params["install_target"] = resolvedTarget
-                    // In Play Store search results, ensure we open or tap Install cleanly
                     intents += ParsedIntent.ClickElement("Install")
                     intents += ParsedIntent.VerifyTextVisible("Installed")
                 }
@@ -150,6 +177,12 @@ class NaturalLanguageIntentParser(
                     }
                 }
 
+                extractGridIndex(lower) != null -> {
+                    val idx = extractGridIndex(lower)!!
+                    params["grid_index"] = idx.toString()
+                    intents += ParsedIntent.ClickGridIndex(idx)
+                }
+
                 isClickClause(lower) -> {
                     val target = extractAfterKeywords(clause, listOf("click on", "click", "tap on", "tap", "press", "select"))
                     if (target.isNotBlank()) {
@@ -183,15 +216,46 @@ class NaturalLanguageIntentParser(
     }
 
     private fun splitIntoClauses(text: String): List<String> {
-        // Split on commas, "then", "and then", or "and" when not inside quotes.
         val normalized = text
             .replace(Regex(",\\s*and\\s+then\\s+", RegexOption.IGNORE_CASE), "|")
             .replace(Regex(",\\s*and\\s+", RegexOption.IGNORE_CASE), "|")
             .replace(Regex("\\s+and\\s+then\\s+", RegexOption.IGNORE_CASE), "|")
             .replace(Regex("\\s+then\\s+", RegexOption.IGNORE_CASE), "|")
             .replace(Regex(",\\s*"), "|")
-            .replace(Regex("\\s+and\\s+(?=(unlock|open|launch|search|find|install|click|tap|press|select|type|enter|write|send|pay|uninstall|remove|scroll|go)\\b)", RegexOption.IGNORE_CASE), "|")
+            .replace(Regex("\\s+and\\s+(?=(unlock|open|launch|search|find|install|click|tap|press|select|type|enter|write|send|pay|uninstall|delete|remove|scroll|go|read|summarize|reply)\\b)", RegexOption.IGNORE_CASE), "|")
         return normalized.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun isEmergencyClause(lower: String): Boolean =
+        EmergencyHandler.DISTRESS_PHRASES.any { lower.contains(it) }
+
+    private fun isSummarizeScreenClause(lower: String): Boolean =
+        lower.contains("summarize screen") ||
+            lower.contains("read screen") ||
+            lower.contains("read my screen") ||
+            lower.contains("what is on my screen") ||
+            lower.contains("what's on my screen")
+
+    private fun isReadNotificationsClause(lower: String): Boolean =
+        lower.contains("read notification") ||
+            lower.contains("read my notification") ||
+            lower.contains("read messages") ||
+            lower.contains("check notifications")
+
+    private fun isReplyNotificationClause(lower: String): Boolean =
+        Regex("""^reply(?:\s+to\s+notification)?\s+(?:saying|with|that)?\s*.+""").containsMatchIn(lower)
+
+    private fun extractNotificationReply(clause: String): String {
+        val match = Regex(
+            """reply(?:\s+to\s+notification)?\s+(?:saying|with|that)?\s*(.+)""",
+            RegexOption.IGNORE_CASE
+        ).find(clause)
+        return match?.groupValues?.getOrNull(1)?.trim()?.trim('"', '\'').orEmpty()
+    }
+
+    private fun extractGridIndex(lower: String): Int? {
+        val match = Regex("""^(?:tap|click|select|press)\s+(?:number\s+|badge\s+|#)?(\d+)$""").find(lower)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private fun isUnlockClause(lower: String): Boolean =
@@ -277,7 +341,9 @@ class NaturalLanguageIntentParser(
             "youtube" to "com.google.android.youtube",
             "settings" to "com.android.settings",
             "chrome" to "com.android.chrome",
-            "gmail" to "com.google.android.gm",
+            "gmail" to "com.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
             "google pay" to "com.google.android.apps.nbu.paisa.user",
             "gpay" to "com.google.android.apps.nbu.paisa.user",
             "notes" to "com.dntasks.notes",

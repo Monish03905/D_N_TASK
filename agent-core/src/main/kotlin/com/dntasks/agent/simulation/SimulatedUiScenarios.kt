@@ -325,4 +325,52 @@ object SimulatedUiScenarios {
             )
         )
     )
+
+    fun mapsNavigationHome(): UiTree = UiTree(
+        packageName = "com.google.android.apps.maps",
+        windowTitle = "Google Maps",
+        isDeviceLocked = false,
+        root = UiNode(
+            nodeId = "maps_root",
+            className = "android.widget.FrameLayout",
+            packageName = "com.google.android.apps.maps",
+            children = listOf(
+                UiNode(
+                    nodeId = "maps_eta_banner",
+                    className = "android.widget.TextView",
+                    packageName = "com.google.android.apps.maps",
+                    text = "18 min to Office via Outer Ring Rd",
+                    bounds = UiBounds(64, 180, 960, 260)
+                ),
+                UiNode(
+                    nodeId = "maps_start_btn",
+                    className = "android.widget.Button",
+                    packageName = "com.google.android.apps.maps",
+                    text = "Start Navigation",
+                    isClickable = true,
+                    bounds = UiBounds(64, 1950, 540, 2070)
+                )
+            )
+        )
+    )
+
+    fun settingsHome(): UiTree = UiTree(
+        packageName = "com.android.settings",
+        windowTitle = "Settings",
+        isDeviceLocked = false,
+        root = UiNode(
+            nodeId = "settings_root",
+            className = "android.widget.FrameLayout",
+            packageName = "com.android.settings",
+            children = listOf(
+                UiNode(
+                    nodeId = "settings_dnd",
+                    className = "android.widget.TextView",
+                    packageName = "com.android.settings",
+                    text = "Do Not Disturb: Ready",
+                    bounds = UiBounds(64, 240, 820, 320)
+                )
+            )
+        )
+    )
 }

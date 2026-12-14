@@ -3,4 +3,5 @@
     <string name="app_name">D_N_TASKS (Locked)</string>
     <string name="accessibility_service_label">D_N_TASKS (Locked) UI Agent</string>
     <string name="accessibility_service_description">Reads on-screen UI hierarchy locally and performs hands-free taps, text input, and navigation on your voice command.</string>
+    <string name="notification_listener_label">D_N_TASKS (Locked) Notification Relay</string>
 </resources>

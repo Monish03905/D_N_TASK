@@ -41,7 +41,7 @@ class AndroidWakeWordHook(
             while (isActive) {
                 val context = contextProvider()
                 if (!context.allowWakeUnlock && context.isInPocket) {
-                    delay(1200L)
+                    delay(context.dutyCycleIntervalMs.coerceAtLeast(1_200L))
                     continue
                 }
 
@@ -63,7 +63,7 @@ class AndroidWakeWordHook(
                     }
                 }.onFailure { err ->
                     onStatusError(err.message ?: "Wake listener idle")
-                    delay(1500L)
+                    delay(context.dutyCycleIntervalMs)
                 }
             }
         }

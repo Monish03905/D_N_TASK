@@ -5,6 +5,9 @@ import android.content.Intent
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dntasks.agent.emergency.EmergencyDispatcher
+import com.dntasks.agent.emergency.EmergencyHandler
+import com.dntasks.agent.emergency.EmergencyLocation
 import com.dntasks.agent.executor.AgentExecutionLoop
 import com.dntasks.agent.executor.ConfirmationHandler
 import com.dntasks.agent.executor.ExecutionObserver
@@ -16,13 +19,20 @@ import com.dntasks.agent.model.SensorTelemetry
 import com.dntasks.agent.model.StepExecutionRecord
 import com.dntasks.agent.model.VoiceSample
 import com.dntasks.agent.model.VoiceprintProfile
+import com.dntasks.agent.notifications.IncomingNotification
+import com.dntasks.agent.notifications.NotificationRelay
+import com.dntasks.agent.notifications.NotificationReplyBridge
 import com.dntasks.agent.simulation.SimulatedDeviceExecutor
 import com.dntasks.agent.voice.VoiceUnlockCoordinator
 import com.dntasks.locked.LockedApplication
 import com.dntasks.locked.accessibility.LockedAccessibilityService
+import com.dntasks.locked.onboarding.PermissionChecklistState
+import com.dntasks.locked.onboarding.PermissionHelper
+import com.dntasks.locked.overlay.GridOverlayService
 import com.dntasks.locked.sensors.AndroidSensorContextMonitor
 import com.dntasks.locked.service.LockedAgentOrchestratorService
 import com.dntasks.locked.voice.AndroidSpeechRecognizerBridge
+import com.dntasks.locked.voice.TtsFeedbackSpeaker
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,12 +47,15 @@ data class AgentUiState(
     val simulateReplayAttack: Boolean = false,
     val simulateDrivingContext: Boolean = false,
     val simulateInPocket: Boolean = false,
+    val simulateLowBattery: Boolean = false,
     val voiceEnrolled: Boolean = true,
     val isExecuting: Boolean = false,
     val isListeningSpeech: Boolean = false,
     val accessibilityConnected: Boolean = false,
     val serviceRunning: Boolean = false,
-    val contextSummary: String = "STATIONARY | VISUAL_AND_CHIME",
+    val gridOverlayBadgeCount: Int = 0,
+    val permissions: PermissionChecklistState = PermissionChecklistState(),
+    val contextSummary: String = "STATIONARY | VISUAL_AND_CHIME | BALANCED",
     val stepLogs: List<String> = emptyList(),
     val lastResultSummary: String? = null,
     val pendingConfirmationPrompt: String? = null
@@ -53,17 +66,23 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LockedApplication
     private val sensorMonitor = AndroidSensorContextMonitor(application, app.contextMonitor)
     private val speechBridge = AndroidSpeechRecognizerBridge(application)
+    private val permissionHelper = PermissionHelper(application)
+    private val ttsSpeaker = TtsFeedbackSpeaker(application)
 
-    private val _uiState = MutableStateFlow(AgentUiState())
+    private val _uiState = MutableStateFlow(
+        AgentUiState(permissions = permissionHelper.inspect())
+    )
     val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
 
     private var simConfirmationDeferred: CompletableDeferred<ConfirmationResponse>? = null
 
     init {
         sensorMonitor.start()
+        refreshPermissions()
         viewModelScope.launch {
             LockedAccessibilityService.isConnected.collect { connected ->
                 _uiState.update { it.copy(accessibilityConnected = connected) }
+                refreshPermissions()
             }
         }
         viewModelScope.launch {
@@ -72,8 +91,15 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            GridOverlayService.visibleBadgeCount.collect { count ->
+                _uiState.update { it.copy(gridOverlayBadgeCount = count) }
+            }
+        }
+        viewModelScope.launch {
             sensorMonitor.snapshot.collect { snap ->
-                _uiState.update { it.copy(contextSummary = "${snap.motionState} | ${snap.feedbackMode}") }
+                _uiState.update {
+                    it.copy(contextSummary = "${snap.motionState} | ${snap.feedbackMode} | ${snap.powerProfile}")
+                }
             }
         }
         viewModelScope.launch {
@@ -90,6 +116,21 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun refreshPermissions() {
+        _uiState.update { it.copy(permissions = permissionHelper.inspect()) }
+    }
+
+    fun openAccessibilitySettings() = app.startActivity(permissionHelper.accessibilitySettingsIntent())
+    fun openOverlaySettings() = app.startActivity(permissionHelper.overlaySettingsIntent())
+    fun openNotificationListenerSettings() = app.startActivity(permissionHelper.notificationListenerSettingsIntent())
+
+    fun toggleGridOverlay(show: Boolean) {
+        val intent = Intent(app, GridOverlayService::class.java).apply {
+            action = if (show) GridOverlayService.ACTION_SHOW_GRID else GridOverlayService.ACTION_HIDE_GRID
+        }
+        app.startService(intent)
     }
 
     fun updateCommand(text: String) {
@@ -117,6 +158,33 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(simulateInPocket = inPocket) }
     }
 
+    fun setSimulateLowBattery(lowBattery: Boolean) {
+        _uiState.update { it.copy(simulateLowBattery = lowBattery) }
+    }
+
+    fun captureVoiceCommand() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isListeningSpeech = true) }
+            val result = speechBridge.listenOnce()
+            result.onSuccess { captured ->
+                val cleaned = app.wakeWordDetector.stripWakePhrase(captured.transcript)
+                _uiState.update {
+                    it.copy(
+                        isListeningSpeech = false,
+                        commandInput = cleaned.ifBlank { captured.transcript }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isListeningSpeech = false,
+                        stepLogs = it.stepLogs + "Voice capture error: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
     fun enrollOwnerVoice() {
         viewModelScope.launch {
             _uiState.update { it.copy(isListeningSpeech = true) }
@@ -142,29 +210,6 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isListeningSpeech = false,
                         stepLogs = it.stepLogs + "Voice enrollment error: ${err.message}"
-                    )
-                }
-            }
-        }
-    }
-
-    fun captureVoiceCommand() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isListeningSpeech = true) }
-            val result = speechBridge.listenOnce()
-            result.onSuccess { captured ->
-                val cleaned = app.wakeWordDetector.stripWakePhrase(captured.transcript)
-                _uiState.update {
-                    it.copy(
-                        isListeningSpeech = false,
-                        commandInput = cleaned.ifBlank { captured.transcript }
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isListeningSpeech = false,
-                        stepLogs = it.stepLogs + "Voice capture error: ${err.message}"
                     )
                 }
             }
@@ -221,10 +266,51 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 initialLocked = state.simulateLockedPhone,
                 requireScrollBeforeInstallVisible = true
             )
+
+            val simNotifications = NotificationRelay(
+                replyBridge = object : NotificationReplyBridge {
+                    override suspend fun sendReply(notificationId: String, replyText: String): Boolean {
+                        appendLog("   [NotificationRelay] Dispatched RemoteInput reply='$replyText' to $notificationId")
+                        return true
+                    }
+                }
+            ).apply {
+                push(
+                    IncomingNotification(
+                        id = "sim-notif-1",
+                        appName = "WhatsApp",
+                        packageName = "com.whatsapp",
+                        sender = "Priya",
+                        message = "Are we still meeting at 5 PM for the demo?"
+                    )
+                )
+            }
+
+            val simEmergency = EmergencyHandler(
+                dispatcher = object : EmergencyDispatcher {
+                    override suspend fun placeSpeakerphoneCall(phoneNumber: String, enableSpeakerphone: Boolean): Boolean {
+                        appendLog("   [SOS] Placing speakerphone call to $phoneNumber (speaker=$enableSpeakerphone)")
+                        return true
+                    }
+
+                    override suspend fun sendLocationSms(recipientPhone: String, body: String): Boolean {
+                        appendLog("   [SOS] Sending SMS to $recipientPhone: $body")
+                        return true
+                    }
+
+                    override suspend fun lastKnownLocation(): EmergencyLocation =
+                        EmergencyLocation(17.3850, 78.4867, "Hyderabad GPS")
+                }
+            )
+
             val loop = AgentExecutionLoop(
                 deviceExecutor = simExecutor,
                 voiceUnlockCoordinator = VoiceUnlockCoordinator(app.voiceVerifier, simExecutor),
-                safetyGuardrails = app.safetyGuardrails,
+                safetyGuardrails = app.safetyGate,
+                screenReaderAgent = app.screenReaderAgent,
+                gridNumberingEngine = app.gridNumberingEngine,
+                notificationRelay = simNotifications,
+                emergencyHandler = simEmergency,
                 stepDelayMs = 120L
             )
             val plan = app.actionPlanner.plan(command)
@@ -250,23 +336,23 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                     proximityNearCm = if (state.simulateInPocket) 0.5f else 10.0f,
                     isScreenOn = !state.simulateInPocket,
                     isDeviceLocked = state.simulateLockedPhone,
-                    isInVehicleSpeedHint = state.simulateDrivingContext
+                    isInVehicleSpeedHint = state.simulateDrivingContext,
+                    batteryPercent = if (state.simulateLowBattery) 15 else 85,
+                    isPowerSaveMode = state.simulateLowBattery
                 )
             )
+            appendLog("Context: ${contextSnapshot.summary} (dutyCycle=${contextSnapshot.dutyCycleIntervalMs}ms)")
 
             val result: ExecutionResult = loop.execute(
                 plan = plan,
                 voiceSample = sample,
                 contextProvider = { contextSnapshot },
-                confirmationHandler = ConfirmationHandler { step, decision, _ ->
+                confirmationHandler = ConfirmationHandler { step, decision, ctx ->
+                    val prompt = decision.promptMessage ?: "Confirm high-risk action: ${step.description}"
+                    ttsSpeaker.speakMandatoryPrompt(prompt, ctx)
                     val deferred = CompletableDeferred<ConfirmationResponse>()
                     simConfirmationDeferred = deferred
-                    _uiState.update {
-                        it.copy(
-                            pendingConfirmationPrompt = decision.promptMessage
-                                ?: "Confirm high-risk action: ${step.description}"
-                        )
-                    }
+                    _uiState.update { it.copy(pendingConfirmationPrompt = prompt) }
                     deferred.await()
                 },
                 observer = object : ExecutionObserver {
@@ -278,8 +364,9 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                         appendLog("   -> ${record.status} (${record.attempts} try): ${record.message}")
                     }
 
-                    override fun onFeedback(message: String, context: ContextSnapshot) {
-                        // Track concise trace updates.
+                    override fun onSpokenOutput(spokenText: String, context: ContextSnapshot) {
+                        appendLog("   [TTS] \"$spokenText\"")
+                        ttsSpeaker.speakMandatoryPrompt(spokenText, context)
                     }
                 }
             )
@@ -299,6 +386,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         sensorMonitor.stop()
+        ttsSpeaker.shutdown()
         super.onCleared()
     }
 }

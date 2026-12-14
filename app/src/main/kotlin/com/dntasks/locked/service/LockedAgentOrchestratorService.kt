@@ -23,10 +23,10 @@ import com.dntasks.locked.accessibility.AndroidGestureExecutor
 import com.dntasks.locked.accessibility.AndroidScreenGroundingBridge
 import com.dntasks.locked.accessibility.LockedAccessibilityService
 import com.dntasks.locked.sensors.AndroidSensorContextMonitor
-import com.dntasks.locked.voice.AndroidKeyguardController
 import com.dntasks.locked.voice.AndroidSpeechRecognizerBridge
 import com.dntasks.locked.voice.AndroidWakeWordHook
 import com.dntasks.locked.voice.TtsFeedbackSpeaker
+import com.dntasks.locked.voice.UnlockManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +39,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Foreground orchestrator connecting wake-word voice capture, voiceprint auth,
- * [ActionPlanner], [LockedAccessibilityService] UI execution, and [AndroidSensorContextMonitor].
+ * Foreground orchestrator connecting wake-word voice capture, [UnlockManager],
+ * [ActionPlanner], [LockedAccessibilityService] UI execution, [SafetyGate] TTS+STT confirmation,
+ * and [AndroidSensorContextMonitor] (with battery-aware duty cycling).
  */
 class LockedAgentOrchestratorService : Service() {
 
@@ -49,7 +50,7 @@ class LockedAgentOrchestratorService : Service() {
     private lateinit var sensorMonitor: AndroidSensorContextMonitor
     private lateinit var speechBridge: AndroidSpeechRecognizerBridge
     private lateinit var wakeHook: AndroidWakeWordHook
-    private lateinit var keyguardController: AndroidKeyguardController
+    private lateinit var unlockManager: UnlockManager
     private lateinit var ttsSpeaker: TtsFeedbackSpeaker
 
     override fun onCreate() {
@@ -59,7 +60,7 @@ class LockedAgentOrchestratorService : Service() {
         sensorMonitor = AndroidSensorContextMonitor(this, app.contextMonitor).also { it.start() }
         speechBridge = AndroidSpeechRecognizerBridge(this)
         wakeHook = AndroidWakeWordHook(this, speechBridge, app.wakeWordDetector)
-        keyguardController = AndroidKeyguardController(this)
+        unlockManager = UnlockManager(this, app.voiceVerifier)
         ttsSpeaker = TtsFeedbackSpeaker(this)
 
         createNotificationChannel()
@@ -104,12 +105,16 @@ class LockedAgentOrchestratorService : Service() {
             serviceProvider = { LockedAccessibilityService.activeInstance },
             appContext = this
         )
-        val unlockCoordinator = VoiceUnlockCoordinator(app.voiceVerifier, keyguardController)
+        val unlockCoordinator = VoiceUnlockCoordinator(app.voiceVerifier, unlockManager)
         val loop = AgentExecutionLoop(
             deviceExecutor = gestureExecutor,
             voiceUnlockCoordinator = unlockCoordinator,
-            safetyGuardrails = app.safetyGuardrails,
-            screenGrounder = grounder
+            safetyGuardrails = app.safetyGate,
+            screenGrounder = grounder,
+            screenReaderAgent = app.screenReaderAgent,
+            gridNumberingEngine = app.gridNumberingEngine,
+            notificationRelay = app.notificationRelay,
+            emergencyHandler = app.emergencyHandler
         )
 
         val plan = app.actionPlanner.plan(command)
@@ -118,11 +123,9 @@ class LockedAgentOrchestratorService : Service() {
             voiceSample = voiceSample,
             contextProvider = { sensorMonitor.currentSnapshot() },
             confirmationHandler = ConfirmationHandler { step, decision, context ->
-                ttsSpeaker.speakMandatoryPrompt(
-                    decision.promptMessage ?: "Confirm ${step.description}",
-                    context
-                )
-                awaitExternalConfirmation(step.description)
+                val prompt = decision.promptMessage ?: "Confirm ${step.description}. Say Confirm or Cancel."
+                ttsSpeaker.speakMandatoryPrompt(prompt, context)
+                awaitSpokenOrUiConfirmation(prompt)
             },
             observer = object : ExecutionObserver {
                 override fun onStepStarted(step: ActionStep, index: Int, total: Int) {
@@ -136,19 +139,39 @@ class LockedAgentOrchestratorService : Service() {
                 override fun onFeedback(message: String, context: ContextSnapshot) {
                     ttsSpeaker.speak(message, context)
                 }
+
+                override fun onSpokenOutput(spokenText: String, context: ContextSnapshot) {
+                    ttsSpeaker.speakMandatoryPrompt(spokenText, context)
+                }
             }
         )
     }
 
-    private suspend fun awaitExternalConfirmation(prompt: String): ConfirmationResponse {
+    private suspend fun awaitSpokenOrUiConfirmation(prompt: String): ConfirmationResponse {
         val deferred = CompletableDeferred<ConfirmationResponse>()
         pendingConfirmation = deferred
         _pendingPrompt.value = prompt
+
+        val sttJob = if (wakeHook.hasAudioPermission() && speechBridge.isAvailable()) {
+            serviceScope.launch {
+                speechBridge.listenOnce().onSuccess { spoken ->
+                    val app = application as LockedApplication
+                    val parsed = app.safetyGate.parseSpokenConfirmation(spoken.transcript)
+                    if (parsed != null) {
+                        deferred.complete(if (parsed) ConfirmationResponse.APPROVED else ConfirmationResponse.DENIED)
+                    }
+                }
+            }
+        } else {
+            null
+        }
+
         return try {
             withTimeoutOrNull(15_000L) {
                 deferred.await()
             } ?: ConfirmationResponse.TIMED_OUT
         } finally {
+            sttJob?.cancel()
             _pendingPrompt.value = null
             pendingConfirmation = null
         }

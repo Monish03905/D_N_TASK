@@ -45,13 +45,14 @@ class AndroidGestureExecutor(
             ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         appContext.startActivity(launchIntent)
-        delay(600L)
+        LockedAccessibilityService.awaitWindowOrContentUpdate(expectedPackage = packageName, timeoutMs = 2_000L)
         return true
     }
 
     override suspend fun clickNode(node: UiNode): Boolean {
         val liveNode = lastSnapshot?.liveNodesById?.get(node.nodeId)
         if (liveNode != null && liveNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            LockedAccessibilityService.awaitWindowOrContentUpdate(timeoutMs = 700L)
             return true
         }
         return if (node.bounds.isValid) clickCoordinates(node.bounds) else false
@@ -107,7 +108,11 @@ class AndroidGestureExecutor(
     }
 
     override suspend fun waitMs(durationMs: Long) {
-        delay(durationMs)
+        if (durationMs <= 0L) return
+        val updated = LockedAccessibilityService.awaitWindowOrContentUpdate(timeoutMs = durationMs)
+        if (!updated) {
+            delay(durationMs.coerceAtMost(200L))
+        }
     }
 
     private fun isKeyguardLocked(): Boolean {

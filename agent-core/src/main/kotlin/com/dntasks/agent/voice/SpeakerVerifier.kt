@@ -11,6 +11,11 @@ interface SpeakerVerifier {
     fun clearProfile()
 }
 
+/**
+ * Alias matching the voice biometric verification abstraction for on-device unlock flows.
+ */
+typealias VoiceBiometricVerifier = SpeakerVerifier
+
 interface KeyguardUnlockBridge {
     fun isDeviceLocked(): Boolean
     fun dismissKeyguardWithTrust(authResult: VoiceAuthResult): Boolean

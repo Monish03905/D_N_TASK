@@ -26,7 +26,9 @@ class SimulatedDeviceExecutor(
         NOTION_HOME,
         WHATSAPP_HOME,
         WHATSAPP_SEARCH,
-        WHATSAPP_CHAT
+        WHATSAPP_CHAT,
+        MAPS_HOME,
+        SETTINGS_HOME
     }
 
     var isLocked: Boolean = initialLocked
@@ -77,6 +79,8 @@ class SimulatedDeviceExecutor(
         ScreenState.WHATSAPP_HOME -> SimulatedUiScenarios.whatsappHome()
         ScreenState.WHATSAPP_SEARCH -> SimulatedUiScenarios.whatsappSearch(activeContact)
         ScreenState.WHATSAPP_CHAT -> SimulatedUiScenarios.whatsappChat(activeContact, sentMessage)
+        ScreenState.MAPS_HOME -> SimulatedUiScenarios.mapsNavigationHome()
+        ScreenState.SETTINGS_HOME -> SimulatedUiScenarios.settingsHome()
     }
 
     override suspend fun launchApp(packageName: String): Boolean {
@@ -86,6 +90,8 @@ class SimulatedDeviceExecutor(
             "com.android.vending" -> ScreenState.PLAY_STORE_HOME
             "notion.id" -> ScreenState.NOTION_HOME
             "com.whatsapp" -> ScreenState.WHATSAPP_HOME
+            "com.google.android.apps.maps" -> ScreenState.MAPS_HOME
+            "com.android.settings" -> ScreenState.SETTINGS_HOME
             else -> ScreenState.HOME
         }
         return screenState != ScreenState.HOME || packageName == "com.android.launcher3"

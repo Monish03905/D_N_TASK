@@ -10,7 +10,7 @@ An autonomous, on-device Android productivity agent that verifies your voiceprin
 [![Team Code](https://img.shields.io/badge/Team_Code-CO390U-38BDF8?style=for-the-badge)](./README.md)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](./agent-core/build.gradle.kts)
 [![Android](https://img.shields.io/badge/Android-API_26--35-3DDC84?style=for-the-badge&logo=android&logoColor=white)](./app/build.gradle.kts)
-[![Core Tests](https://img.shields.io/badge/agent--core_tests-25%2F25_passing-22C55E?style=for-the-badge)](./agent-core/src/test/kotlin/com/dntasks/agent)
+[![Core Tests](https://img.shields.io/badge/agent--core_tests-32%2F32_passing-22C55E?style=for-the-badge)](./agent-core/src/test/kotlin/com/dntasks/agent)
 
 **Team:** Monish’s Team (`CO390U`) • **Team Lead:** Monish Ratan Seelam • **Track:** Productivity AI  
 📄 [Pitch Deck (PPTX)](./D_N_TASKS_iQOO_Builders_Cup.pptx) • 📐 [Architecture Deep Dive](./docs/architecture.md) • 🚀 [Demo & Device Setup Guide](./docs/demo-guide.md)
@@ -83,14 +83,30 @@ sequenceDiagram
 
 | Stage | Responsibility | Core Engine (`:agent-core`) | Android Integration (`:app`) |
 | :--- | :--- | :--- | :--- |
-| **Stage 01**<br/>Wake-Word & Voice Auth | Wake-phrase filtering, speaker embedding verification, anti-spoofing replay gate, Keyguard unlock & safe credential fallback | `PhraseWakeWordDetector`<br/>`AcousticVoiceprintVerifier`<br/>`VoiceUnlockCoordinator` | `AndroidWakeWordHook`<br/>`AndroidSpeechRecognizerBridge`<br/>`AndroidKeyguardController` |
-| **Stage 02**<br/>Multi-Step Task Planner | Splits multi-clause speech into ordered `ActionStep`s, extracts parameters, classifies risk gates | `NaturalLanguageIntentParser`<br/>`ActionPlanner`<br/>`SafetyGuardrails` | `LockedAgentOrchestratorService`<br/>`AgentViewModel` |
-| **Stage 03**<br/>UI Tree & Screen Parser | Extracts visible actionable nodes, redacts password/PIN fields, ranks targets, falls back to local grounding for unlabeled icons | `UiTreeParser`<br/>`NodeMatcher`<br/>`HybridLocalScreenGrounder`<br/>`OnDeviceVlmDelegate` | `LockedAccessibilityService`<br/>`AccessibilityNodeExtractor`<br/>`AndroidScreenGroundingBridge` |
-| **Stage 04**<br/>Action Executor & Loop | Dispatches native taps, text input, swipes, and global navigation; performs scroll-to-reveal recovery and post-step state verification | `DeviceActionExecutor`<br/>`AgentExecutionLoop`<br/>`SimulatedDeviceExecutor` | `AndroidGestureExecutor`<br/>`TtsFeedbackSpeaker` |
+| **Stage 01**<br/>Wake-Word & Voice Auth | Wake-phrase filtering, speaker embedding verification, anti-spoofing replay gate, Keyguard unlock & safe credential fallback | `PhraseWakeWordDetector`<br/>`AcousticVoiceprintVerifier`<br/>`VoiceBiometricVerifier`<br/>`VoiceUnlockCoordinator` | `AndroidWakeWordHook`<br/>`AndroidSpeechRecognizerBridge`<br/>`UnlockManager`<br/>`PermissionHelper` |
+| **Stage 02**<br/>Multi-Step Task Planner | Splits multi-clause speech & single-phrase routines into ordered `ActionStep`s, parameter extraction, failure rollback, `SafetyGate` | `NaturalLanguageIntentParser`<br/>`ActionPlanner`<br/>`RoutineManager`<br/>`SafetyGate` | `LockedAgentOrchestratorService`<br/>`AgentViewModel` |
+| **Stage 03**<br/>UI Tree & Screen Parser | Event-driven node traversal, PII redaction, semantic ranking, numbered grid badges (`1..N`), local VLM fallback | `UiTreeParser`<br/>`NodeMatcher`<br/>`GridNumberingEngine`<br/>`ScreenReaderAgent`<br/>`HybridLocalScreenGrounder` | `LockedAccessibilityService`<br/>`AccessibilityNodeExtractor`<br/>`GridOverlayService`<br/>`AndroidScreenGroundingBridge` |
+| **Stage 04**<br/>Action Executor & Loop | Dispatches native taps, text input, swipes, scroll recovery, notification read/reply, offline SOS, and state verification | `DeviceActionExecutor`<br/>`AgentExecutionLoop`<br/>`NotificationRelay`<br/>`EmergencyHandler` | `AndroidGestureExecutor`<br/>`NotificationRelayService`<br/>`AndroidEmergencyHandler`<br/>`TtsFeedbackSpeaker` |
 
 ---
 
-## 3. Live Execution Traces & Safety Guardrails
+## 3. Daily-Use & Accessibility Power Features
+
+Beyond chained cross-app automation, D_N_TASKS (Locked) includes six assistive and everyday workflows designed for flagship Android & iQOO hardware:
+
+| Feature | Module / Class | What It Does |
+| :--- | :--- | :--- |
+| **Onboarding & Permission Wizard** | `PermissionHelper` + Compose Wizard | Checks and guides users step-by-step through Microphone, Accessibility Service, Overlay (`SYSTEM_ALERT_WINDOW`), and Notification Listener permissions. |
+| **Screen Summarizer & Reader** | `ScreenReaderAgent` + `TtsFeedbackSpeaker` | Summarizes the active screen's text hierarchy, input fields, and clickable controls (with password/PIN redaction) and reads it aloud via Android `TextToSpeech`. |
+| **Custom Voice Macros / Routines** | `RoutineManager` | Expands single-phrase triggers—including built-in *"Driving Mode"*, *"Morning Briefing"*, *"Bedtime Mode"*, and custom user macros—into full multi-step pipelines. |
+| **Numbered Grid Overlay Fallback** | `GridNumberingEngine` + `GridOverlayService` | Overlays numbered badges (`1, 2, 3...`) onto clickable screen nodes via `WindowManager` so motor-impaired users can say *"Tap 2"* or *"Click 4"* on unlabeled UIs. |
+| **Hands-Free Notification Read & Reply** | `NotificationRelay` + `NotificationRelayService` | Reads incoming messages aloud via `NotificationListenerService` and dispatches confirmed `RemoteInput` replies after `SafetyGate` approval. |
+| **Offline Emergency SOS Macro** | `EmergencyHandler` + `AndroidEmergencyHandler` | Detects distress phrases (*"Emergency SOS"*) and triggers speakerphone emergency dialing + GPS location SMS without cloud dependency. |
+| **Sensor & Battery Context Engine** | `AdaptiveContextMonitor` + `AndroidSensorContextMonitor` | Combines proximity (pocket guard), accelerometer/gyroscope (driving/walking detection), and `BatteryManager` (`LOW_POWER_DUTY_CYCLE`) to adjust feedback and polling intervals (`250ms`–`3000ms`). |
+
+---
+
+## 4. Live Execution Traces & Safety Guardrails
 
 <p align="center">
   <img src="./docs/assets/execution-trace-flow.png" alt="Live Execution Traces and Safety Guardrails" width="100%" />
@@ -109,18 +125,19 @@ sequenceDiagram
 
 ---
 
-## 4. Mobile Hardware Intelligence & On-Device Privacy
+## 5. Mobile Hardware Intelligence & On-Device Privacy
 
 | Hardware / AI Pillar | Implementation in D_N_TASKS (Locked) | Behavior & Privacy Guarantee |
 | :--- | :--- | :--- |
 | **Voice & Biometrics** | `AcousticVoiceprintVerifier` + `VoiceUnlockCoordinator` | Local L2 cosine similarity over speaker embeddings + SNR quality gate + replay/liveness check before `KeyguardManager` dismissal. |
 | **Accelerometer & Gyroscope** | `AndroidSensorContextMonitor` → `AdaptiveContextMonitor` | Classifies `STATIONARY` (`VISUAL_AND_CHIME`), `WALKING` (`VOICE_CONCISE`), and `DRIVING` (`HANDS_FREE_EYES_FREE`) to adapt TTS vs. visual feedback. |
 | **Proximity & Screen State** | `Sensor.TYPE_PROXIMITY` + `PowerManager.isInteractive` | Detects pocket state (`SUPPRESSED_IN_POCKET`), disabling accidental wake-word unlocks when proximity is near (`< 2.0 cm`) and screen is off. |
-| **Zero-Cloud Screen AI** | `UiTreeParser` + `AndroidScreenGroundingBridge` | Accessibility XML hierarchies and `takeScreenshot` buffers (API 30+) stay strictly in device RAM; sensitive password/PIN fields are redacted before diagnostics; `OnDeviceVlmDelegate` provides a clean hook for local NPU models. |
+| **Battery & Power Duty Cycling** | `BatteryManager` + `PowerManager.isPowerSaveMode` | Switches between `PERFORMANCE` (`250ms`), `BALANCED` (`750ms`), and `LOW_POWER_DUTY_CYCLE` (`3000ms`) polling when battery drops `<= 20%` or Power Saver is active. |
+| **Zero-Cloud Screen AI** | `UiTreeParser` + `AndroidScreenGroundingBridge` | Accessibility XML hierarchies and `takeScreenshot` buffers (API 30+) stay strictly in device RAM; sensitive password/PIN fields are redacted before diagnostics; `OnDeviceVlmDelegate` provides a clean hook for local Snapdragon/iQOO NPU models. |
 
 ---
 
-## 5. Prototype Roadmap & Real-World Impact
+## 6. Prototype Roadmap & Real-World Impact
 
 | Phase | Milestone (from Builders Cup Deck) | Current Repository Status |
 | :--- | :--- | :--- |
@@ -136,7 +153,7 @@ sequenceDiagram
 
 ---
 
-## 6. Repository Architecture
+## 7. Repository Architecture
 
 ```text
 D_N_TASK/
@@ -151,20 +168,25 @@ D_N_TASK/
 ├── agent-core/                             # Pure Kotlin JVM agent engine, simulator & tests
 │   └── src/
 │       ├── main/kotlin/com/dntasks/agent/
+│       │   ├── accessibility/              # ScreenReaderAgent
+│       │   ├── context/                    # AdaptiveContextMonitor (motion, pocket, battery duty-cycle)
+│       │   ├── emergency/                  # EmergencyHandler
+│       │   ├── executor/                   # DeviceActionExecutor, AgentExecutionLoop (with rollback)
 │       │   ├── model/                      # ActionModels, UiModels, VoiceModels, ContextModels
-│       │   ├── voice/                      # SpeakerVerifier, AcousticVoiceprintVerifier, WakeWordEngine, VoiceUnlockCoordinator
-│       │   ├── planner/                    # IntentParser, ActionPlanner, SafetyGuardrails
-│       │   ├── perception/                 # UiTreeParser, NodeMatcher, ScreenGrounding
-│       │   ├── context/                    # AdaptiveContextMonitor
-│       │   ├── executor/                   # DeviceActionExecutor, AgentExecutionLoop
-│       │   └── simulation/                 # SimulatedUiScenarios, SimulatedDeviceExecutor, DemoSimulationRunner
+│       │   ├── notifications/              # NotificationRelay
+│       │   ├── perception/                 # UiTreeParser, NodeMatcher, GridNumberingEngine, ScreenGrounding
+│       │   ├── planner/                    # IntentParser, ActionPlanner, SafetyGate
+│       │   ├── routines/                   # RoutineManager
+│       │   ├── simulation/                 # SimulatedUiScenarios, SimulatedDeviceExecutor, DemoSimulationRunner
+│       │   └── voice/                      # SpeakerVerifier, AcousticVoiceprintVerifier, WakeWordEngine, VoiceUnlockCoordinator
 │       └── test/kotlin/com/dntasks/agent/
 │           ├── ActionPlannerTest.kt
-│           ├── SafetyGuardrailsTest.kt
-│           ├── NodeMatcherAndGroundingTest.kt
-│           ├── VoiceUnlockCoordinatorTest.kt
+│           ├── AgentExecutionLoopTest.kt
 │           ├── ContextMonitorTest.kt
-│           └── AgentExecutionLoopTest.kt
+│           ├── DailyFeaturesAndAccessibilityTest.kt
+│           ├── NodeMatcherAndGroundingTest.kt
+│           ├── SafetyGuardrailsTest.kt
+│           └── VoiceUnlockCoordinatorTest.kt
 ├── app/                                    # Native Android Kotlin + Jetpack Compose application
 │   └── src/
 │       ├── main/
@@ -172,11 +194,15 @@ D_N_TASK/
 │       │   ├── res/xml/accessibility_service_config.xml
 │       │   └── kotlin/com/dntasks/locked/
 │       │       ├── LockedApplication.kt
-│       │       ├── accessibility/          # LockedAccessibilityService, AccessibilityNodeExtractor, AndroidGestureExecutor, AndroidScreenGroundingBridge
-│       │       ├── voice/                  # AndroidWakeWordHook, AndroidSpeechRecognizerBridge, AndroidKeyguardController, TtsFeedbackSpeaker
+│       │       ├── accessibility/          # LockedAccessibilityService (event-driven), AccessibilityNodeExtractor, AndroidGestureExecutor, AndroidScreenGroundingBridge
+│       │       ├── emergency/              # AndroidEmergencyHandler
+│       │       ├── notifications/          # NotificationRelayService
+│       │       ├── onboarding/             # PermissionHelper
+│       │       ├── overlay/                # GridOverlayService
 │       │       ├── sensors/                # AndroidSensorContextMonitor
 │       │       ├── service/                # LockedAgentOrchestratorService
-│       │       └── ui/                     # MainActivity, AgentViewModel, LockedTheme
+│       │       ├── ui/                     # MainActivity, AgentViewModel, LockedTheme
+│       │       └── voice/                  # UnlockManager, AndroidWakeWordHook, AndroidSpeechRecognizerBridge, AndroidKeyguardController, TtsFeedbackSpeaker
 │       └── test/kotlin/com/dntasks/locked/
 │           └── AndroidNodeMappingTest.kt
 └── docs/
@@ -187,7 +213,7 @@ D_N_TASK/
 
 ---
 
-## 7. Quick Start & Verification
+## 8. Quick Start & Verification
 
 ### A. Run Unit Tests & Deterministic Simulation Locally (No Android Device Needed)
 
@@ -197,7 +223,7 @@ Uses the included Gradle wrapper (`./gradlew` on macOS/Linux or `.\gradlew.bat` 
 # Run all core JVM unit tests
 ./gradlew :agent-core:test
 
-# Run the deterministic 3-scenario CLI demo (Play Store install, Driving confirmation gate, Replay block)
+# Run the deterministic 5-scenario CLI demo (Play Store, Driving + SafetyGate, Replay block, Morning Briefing, Grid + SOS)
 ./gradlew :agent-core:run
 ```
 
@@ -205,10 +231,11 @@ Uses the included Gradle wrapper (`./gradlew` on macOS/Linux or `.\gradlew.bat` 
 - `ActionPlannerTest`: 5 passed, 0 failed
 - `AgentExecutionLoopTest`: 6 passed, 0 failed
 - `ContextMonitorTest`: 3 passed, 0 failed
+- `DailyFeaturesAndAccessibilityTest`: 7 passed, 0 failed
 - `NodeMatcherAndGroundingTest`: 5 passed, 0 failed
 - `SafetyGuardrailsTest`: 2 passed, 0 failed
 - `VoiceUnlockCoordinatorTest`: 4 passed, 0 failed
-- **Total:** **25/25 tests passing**, and **3/3 CLI simulation scenarios** verified.
+- **Total:** **32/32 tests passing**, and **5/5 CLI simulation scenarios** verified.
 
 ### B. Build & Run on an Android Device / Emulator
 1. Ensure Android SDK Platform **35** (`ANDROID_HOME`) and an **Android 8.0+ (API 26+)** device or emulator are configured (API 30+ recommended for `AccessibilityService.takeScreenshot` local grounding).

@@ -6,21 +6,22 @@ import com.dntasks.agent.model.RiskLevel
 import com.dntasks.agent.model.SafetyDecision
 
 /**
- * Enforces human/voice confirmation gates before irreversible or sensitive device actions:
- * financial transactions, app uninstalls/deletions, outgoing messages, and permission changes.
+ * Enforces explicit human/voice confirmation gates ("Confirm" / "Cancel") before
+ * irreversible or sensitive device actions: financial transactions, app uninstalls,
+ * outgoing messages/replies, and system/security permission changes.
  */
-class SafetyGuardrails(
+open class SafetyGuardrails(
     private val extraHighRiskKeywords: Set<String> = emptySet()
 ) {
 
-    fun evaluate(step: ActionStep): SafetyDecision {
+    open fun evaluate(step: ActionStep): SafetyDecision {
         step.riskOverride?.let { override ->
             return when (override) {
                 RiskLevel.HIGH -> SafetyDecision(
                     riskLevel = RiskLevel.HIGH,
                     requiresConfirmation = true,
                     reason = "Step flagged as high-risk action (${step.description}).",
-                    promptMessage = "Please confirm: ${step.description}. Say 'Confirm' or tap Approve to continue."
+                    promptMessage = "Please confirm: ${step.description}. Say 'Confirm' or 'Cancel'."
                 )
                 RiskLevel.MEDIUM -> SafetyDecision(
                     riskLevel = RiskLevel.MEDIUM,
@@ -33,6 +34,15 @@ class SafetyGuardrails(
                     reason = "Safe navigation or read-only step."
                 )
             }
+        }
+
+        if (step.type == ActionType.REPLY_NOTIFICATION) {
+            return SafetyDecision(
+                riskLevel = RiskLevel.HIGH,
+                requiresConfirmation = true,
+                reason = "High-risk category detected: sending an external reply",
+                promptMessage = "Please confirm: ${step.description}. Say 'Confirm' or 'Cancel'."
+            )
         }
 
         val combinedText = listOfNotNull(
@@ -48,7 +58,7 @@ class SafetyGuardrails(
                 riskLevel = RiskLevel.HIGH,
                 requiresConfirmation = true,
                 reason = "High-risk category detected: $matchedCategory",
-                promptMessage = "Confirmation required before $matchedCategory: '${step.description}'. Say Confirm to proceed."
+                promptMessage = "Confirmation required before $matchedCategory: '${step.description}'. Say 'Confirm' or 'Cancel'."
             )
         }
 
@@ -75,14 +85,32 @@ class SafetyGuardrails(
         val paymentTerms = setOf("pay", "checkout", "confirm payment", "purchase", "transfer money", "upi")
         val destructiveTerms = setOf("uninstall", "delete", "erase", "remove account", "factory reset")
         val outboundTerms = setOf("send message", "send email", "post", "publish", "place order")
-        val permissionTerms = setOf("grant permission", "revoke permission", "allow access", "device admin")
+        val permissionTerms = setOf("grant permission", "revoke permission", "allow access", "device admin", "security settings")
 
         return when {
             paymentTerms.any { text.contains(it) } -> "financial payment"
             destructiveTerms.any { text.contains(it) } -> "app uninstall or data deletion"
             outboundTerms.any { text.contains(it) } -> "sending an external message"
-            permissionTerms.any { text.contains(it) } -> "system permission modification"
+            permissionTerms.any { text.contains(it) } -> "system or security permission modification"
             extraHighRiskKeywords.any { text.contains(it.lowercase()) } -> "custom restricted action"
+            else -> null
+        }
+    }
+}
+
+/**
+ * SafetyGate alias with explicit spoken-transcript parsing ("Confirm" / "Cancel")
+ * for voice-first confirmation flows.
+ */
+class SafetyGate(
+    extraHighRiskKeywords: Set<String> = emptySet()
+) : SafetyGuardrails(extraHighRiskKeywords) {
+
+    fun parseSpokenConfirmation(transcript: String): Boolean? {
+        val normalized = transcript.trim().lowercase()
+        return when {
+            normalized.contains("confirm") || normalized.contains("approve") || normalized == "yes" -> true
+            normalized.contains("cancel") || normalized.contains("deny") || normalized.contains("stop") || normalized == "no" -> false
             else -> null
         }
     }

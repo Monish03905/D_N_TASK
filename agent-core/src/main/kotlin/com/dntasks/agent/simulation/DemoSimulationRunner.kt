@@ -1,17 +1,28 @@
 package com.dntasks.agent.simulation
 
 import com.dntasks.agent.context.AdaptiveContextMonitor
+import com.dntasks.agent.emergency.EmergencyDispatcher
+import com.dntasks.agent.emergency.EmergencyHandler
+import com.dntasks.agent.emergency.EmergencyLocation
 import com.dntasks.agent.executor.AgentExecutionLoop
 import com.dntasks.agent.executor.ConfirmationHandler
+import com.dntasks.agent.executor.DeviceActionExecutor
 import com.dntasks.agent.executor.ExecutionObserver
 import com.dntasks.agent.model.ActionStep
 import com.dntasks.agent.model.ConfirmationResponse
 import com.dntasks.agent.model.ContextSnapshot
 import com.dntasks.agent.model.SensorTelemetry
 import com.dntasks.agent.model.StepExecutionRecord
+import com.dntasks.agent.model.UiBounds
+import com.dntasks.agent.model.UiTree
 import com.dntasks.agent.model.VoiceSample
 import com.dntasks.agent.model.VoiceprintProfile
+import com.dntasks.agent.notifications.IncomingNotification
+import com.dntasks.agent.notifications.NotificationRelay
+import com.dntasks.agent.notifications.NotificationReplyBridge
+import com.dntasks.agent.perception.GridNumberingEngine
 import com.dntasks.agent.planner.ActionPlanner
+import com.dntasks.agent.planner.SafetyGate
 import com.dntasks.agent.voice.AcousticVoiceprintVerifier
 import com.dntasks.agent.voice.PhraseWakeWordDetector
 import com.dntasks.agent.voice.VoiceUnlockCoordinator
@@ -20,8 +31,10 @@ import kotlinx.coroutines.runBlocking
 /**
  * Standalone deterministic CLI demo for D_N_TASKS (Locked) showcasing:
  * 1. End-to-end voiceprint unlock + Play Store Notion install + Notes launch
- * 2. Safety confirmation gate before outbound WhatsApp messaging while driving
- * 3. Anti-spoofing replay defense blocking an unauthorized voice sample
+ * 2. Driving context + SafetyGate confirmation before WhatsApp message
+ * 3. Anti-spoofing replay defense
+ * 4. "Morning Briefing" routine (unlock + NotificationRelay briefing + Notion + ScreenReaderAgent)
+ * 5. Numbered Grid Overlay fallback ("Tap 2" on unlabeled screen) + Offline Emergency SOS
  */
 fun main() = runBlocking {
     println("====================================================")
@@ -42,7 +55,14 @@ fun main() = runBlocking {
 
     val wakeDetector = PhraseWakeWordDetector()
     val contextMonitor = AdaptiveContextMonitor()
+    val safetyGate = SafetyGate()
     val planner = ActionPlanner()
+    val ownerSample = VoiceSample(
+        embedding = floatArrayOf(0.84f, 0.26f, 0.39f, 0.15f),
+        durationMs = 1100L,
+        signalToNoiseDb = 24.0f,
+        livenessScore = 0.93f
+    )
 
     // Scenario 1: Locked device -> Voice unlock -> Play Store -> Install Notion -> Open Notes
     println("--- SCENARIO 1: Voice Unlock & Cross-App Play Store Install ---")
@@ -50,9 +70,9 @@ fun main() = runBlocking {
     val loop1 = AgentExecutionLoop(
         deviceExecutor = sim1,
         voiceUnlockCoordinator = VoiceUnlockCoordinator(verifier, sim1),
+        safetyGuardrails = safetyGate,
         stepDelayMs = 0L
     )
-
     val lockedContext = contextMonitor.evaluate(
         SensorTelemetry(
             linearAccelerationMs2 = 0.15f,
@@ -66,30 +86,21 @@ fun main() = runBlocking {
     val wakeEvent = wakeDetector.evaluateTranscript(rawTranscript, confidence = 0.94, context = lockedContext)
     val command = wakeDetector.stripWakePhrase(rawTranscript)
     println("Wake detected: ${wakeEvent?.wakePhrase} (confidence=${wakeEvent?.confidence})")
-    println("Stripped command: \"$command\"")
-
-    val plan1 = planner.plan(command)
-    val ownerSample = VoiceSample(
-        embedding = floatArrayOf(0.84f, 0.26f, 0.39f, 0.15f),
-        durationMs = 1100L,
-        signalToNoiseDb = 24.0f,
-        livenessScore = 0.93f
-    )
     val result1 = loop1.execute(
-        plan = plan1,
+        plan = planner.plan(command),
         voiceSample = ownerSample,
         contextProvider = { lockedContext },
         observer = consoleObserver()
     )
-    println("Result 1: success=${result1.success}, completed=${result1.completedSteps}/${result1.totalSteps}")
-    println("Summary: ${result1.summary}\n")
+    println("Result 1: success=${result1.success}, completed=${result1.completedSteps}/${result1.totalSteps}\n")
 
     // Scenario 2: Driving context + High-risk confirmation gate for sending a message
-    println("--- SCENARIO 2: Hands-Free Driving Context + Safety Confirmation Gate ---")
+    println("--- SCENARIO 2: Hands-Free Driving Context + SafetyGate Confirmation ---")
     val sim2 = SimulatedDeviceExecutor(initialLocked = false)
     val loop2 = AgentExecutionLoop(
         deviceExecutor = sim2,
         voiceUnlockCoordinator = VoiceUnlockCoordinator(verifier, sim2),
+        safetyGuardrails = safetyGate,
         stepDelayMs = 0L
     )
     val drivingContext = contextMonitor.evaluate(
@@ -99,18 +110,19 @@ fun main() = runBlocking {
             proximityNearCm = 15.0f,
             isScreenOn = true,
             isDeviceLocked = false,
-            isInVehicleSpeedHint = true
+            isInVehicleSpeedHint = true,
+            batteryPercent = 18,
+            isPowerSaveMode = true
         )
     )
-    println("Context: ${drivingContext.summary}")
-    val plan2 = planner.plan("Open WhatsApp and send a message to Priya saying I am running 10 minutes late")
+    println("Context: ${drivingContext.summary} (dutyCycle=${drivingContext.dutyCycleIntervalMs}ms)")
     val result2 = loop2.execute(
-        plan = plan2,
+        plan = planner.plan("Open WhatsApp and send a message to Priya saying I am running 10 minutes late"),
         voiceSample = ownerSample,
         contextProvider = { drivingContext },
-        confirmationHandler = ConfirmationHandler { step, decision, ctx ->
-            println("  [VOICE GATE (${ctx.feedbackMode})] ${decision.promptMessage}")
-            println("  [USER VOICE REPLY] \"Confirm\"")
+        confirmationHandler = ConfirmationHandler { _, decision, ctx ->
+            println("  [TTS GATE (${ctx.feedbackMode})] ${decision.promptMessage}")
+            println("  [STT REPLY] \"Confirm\"")
             ConfirmationResponse.APPROVED
         },
         observer = consoleObserver()
@@ -123,6 +135,7 @@ fun main() = runBlocking {
     val loop3 = AgentExecutionLoop(
         deviceExecutor = sim3,
         voiceUnlockCoordinator = VoiceUnlockCoordinator(verifier, sim3),
+        safetyGuardrails = safetyGate,
         stepDelayMs = 0L
     )
     val replaySample = VoiceSample(
@@ -132,14 +145,70 @@ fun main() = runBlocking {
         livenessScore = 0.35f,
         isReplaySuspected = true
     )
-    val plan3 = planner.plan("Unlock my phone and open Play Store")
     val result3 = loop3.execute(
-        plan = plan3,
+        plan = planner.plan("Unlock my phone and open Play Store"),
         voiceSample = replaySample,
         contextProvider = { lockedContext },
         observer = consoleObserver()
     )
-    println("Result 3: success=${result3.success}, abortedReason=${result3.abortedReason}")
+    println("Result 3: success=${result3.success}, abortedReason=${result3.abortedReason}\n")
+
+    // Scenario 4: Routine "Morning Briefing" + NotificationRelay + ScreenReaderAgent
+    println("--- SCENARIO 4: Routine 'Morning Briefing' (Notifications + Notion + Screen Reader) ---")
+    val sim4 = SimulatedDeviceExecutor(initialLocked = true)
+    val relay4 = NotificationRelay(
+        replyBridge = object : NotificationReplyBridge {
+            override suspend fun sendReply(notificationId: String, replyText: String): Boolean = true
+        }
+    ).apply {
+        push(
+            IncomingNotification(
+                id = "n1",
+                appName = "WhatsApp",
+                packageName = "com.whatsapp",
+                sender = "Priya",
+                message = "Review slides before 5 PM!"
+            )
+        )
+    }
+    val loop4 = AgentExecutionLoop(
+        deviceExecutor = sim4,
+        voiceUnlockCoordinator = VoiceUnlockCoordinator(verifier, sim4),
+        safetyGuardrails = safetyGate,
+        notificationRelay = relay4,
+        stepDelayMs = 0L
+    )
+    val result4 = loop4.execute(
+        plan = planner.plan("Morning Briefing"),
+        voiceSample = ownerSample,
+        contextProvider = { lockedContext },
+        observer = consoleObserver()
+    )
+    println("Result 4: success=${result4.success}, spokenOutput='${result4.spokenOutput}'\n")
+
+    // Scenario 5: Numbered Grid Overlay Fallback ("Tap 2") + Offline Emergency SOS
+    println("--- SCENARIO 5: Grid Overlay ('Tap 2') & Offline Emergency SOS ---")
+    val unlabeledScreen = SimulatedUiScenarios.unlabeledIconScreen()
+    val badges = GridNumberingEngine().buildGrid(unlabeledScreen)
+    println("Grid badges generated: " + badges.joinToString { "#${it.index} ${it.label}" })
+    val unlabeledExec = object : DeviceActionExecutor by SimulatedDeviceExecutor(initialLocked = false) {
+        override suspend fun currentUiTree(): UiTree = unlabeledScreen
+        override suspend fun clickCoordinates(bounds: UiBounds): Boolean = true
+    }
+    val sosDispatcher = object : EmergencyDispatcher {
+        override suspend fun placeSpeakerphoneCall(phoneNumber: String, enableSpeakerphone: Boolean): Boolean = true
+        override suspend fun sendLocationSms(recipientPhone: String, body: String): Boolean = true
+        override suspend fun lastKnownLocation(): EmergencyLocation = EmergencyLocation(17.385, 78.4867, "GPS")
+    }
+    val loop5 = AgentExecutionLoop(
+        deviceExecutor = unlabeledExec,
+        voiceUnlockCoordinator = VoiceUnlockCoordinator(verifier, SimulatedDeviceExecutor(initialLocked = false)),
+        emergencyHandler = EmergencyHandler(dispatcher = sosDispatcher),
+        stepDelayMs = 0L
+    )
+    val resGrid = loop5.execute(planner.plan("Tap 2"), ownerSample, { drivingContext }, observer = consoleObserver())
+    val resSos = loop5.execute(planner.plan("Emergency SOS"), ownerSample, { drivingContext }, observer = consoleObserver())
+    println("Result 5 (Grid & SOS): grid=${resGrid.success}, sos=${resSos.success} ('${resSos.spokenOutput}')")
 }
 
 private fun consoleObserver() = object : ExecutionObserver {
@@ -149,5 +218,9 @@ private fun consoleObserver() = object : ExecutionObserver {
 
     override fun onStepCompleted(record: StepExecutionRecord) {
         println("        -> ${record.status} (${record.attempts} attempt(s)): ${record.message}")
+    }
+
+    override fun onSpokenOutput(spokenText: String, context: ContextSnapshot) {
+        println("        [TTS (${context.feedbackMode})] \"$spokenText\"")
     }
 }
