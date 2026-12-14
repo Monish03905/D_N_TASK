@@ -1,0 +1,26 @@
+# Gradle & build outputs
+.gradle/
+build/
+*/build/
+*/**/build/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android artifacts & keystores
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# Logs & temporary files
+*.log
+hs_err_pid*
